@@ -9,9 +9,14 @@ import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mcp_lens import __version__
+from mcp_lens.lint import RULES, Finding, Severity, lint
 from mcp_lens.models import CatalogError, ToolCatalog, load_catalog
+
+if TYPE_CHECKING:
+    from mcp_lens.client import ServerTarget, Snapshot
 
 
 def _summary(catalog: ToolCatalog) -> dict[str, object]:
@@ -74,27 +79,38 @@ def _pairs(items: Sequence[str] | None, sep: str, what: str) -> dict[str, str]:
     return out
 
 
-def cmd_list(args: argparse.Namespace) -> int:
-    # Imported here so `inspect` keeps working without the MCP SDK's import cost.
-    from mcp_lens.client import ConnectionFailed, ServerTarget, fetch_snapshot
+def _target(args: argparse.Namespace) -> ServerTarget:
+    from mcp_lens.client import ServerTarget
+
+    if args.url:
+        return ServerTarget.http(args.url, headers=_pairs(args.header, ":", "header"))
+    argv = shlex.split(args.cmd)
+    if not argv:
+        raise ValueError("--cmd is empty")
+    return ServerTarget.stdio(argv[0], argv[1:], env=_pairs(args.env, "=", "env") or None)
+
+
+def _fetch(args: argparse.Namespace) -> Snapshot | int:
+    """Connect to the server the args name. Returns an exit code on failure."""
+    # Imported here so offline commands work without the MCP SDK's import cost.
+    from mcp_lens.client import ConnectionFailed, fetch_snapshot
 
     try:
-        if args.url:
-            target = ServerTarget.http(args.url, headers=_pairs(args.header, ":", "header"))
-        else:
-            argv = shlex.split(args.cmd)
-            if not argv:
-                raise ValueError("--cmd is empty")
-            target = ServerTarget.stdio(argv[0], argv[1:], env=_pairs(args.env, "=", "env") or None)
+        target = _target(args)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-
     try:
-        snapshot = asyncio.run(fetch_snapshot(target, timeout=args.timeout))
+        return asyncio.run(fetch_snapshot(target, timeout=args.timeout))
     except ConnectionFailed as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    snapshot = _fetch(args)
+    if isinstance(snapshot, int):
+        return snapshot
 
     data = snapshot.to_dict()
     if args.save:
@@ -116,6 +132,77 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _print_findings(findings: Sequence[Finding], tool_count: int) -> None:
+    for f in findings:
+        where = f.tool or "(catalog)"
+        if f.param:
+            where += f".{f.param}"
+        print(f"{f.severity!s:<7}  {f.rule}  {where}: {f.message}")
+    counts = {s: sum(f.severity == s for f in findings) for s in Severity}
+    if findings:
+        print()
+    errors, warnings, info = (counts[s] for s in (Severity.ERROR, Severity.WARNING, Severity.INFO))
+    print(
+        f"{_plural(tool_count, 'tool')} checked: {_plural(errors, 'error')}, "
+        f"{_plural(warnings, 'warning')}, {info} info"
+    )
+
+
+def cmd_lint(args: argparse.Namespace) -> int:
+    if args.rules:
+        for r in RULES.values():
+            print(f"{r.id}  {r.name:<27} {r.severity!s:<7}  {r.summary}")
+        return 0
+    sources = [s for s in (args.catalog, args.cmd, args.url) if s]
+    if len(sources) != 1:
+        print("error: give exactly one of CATALOG, --cmd or --url", file=sys.stderr)
+        return 2
+    if args.catalog:
+        try:
+            catalog = load_catalog(args.catalog)
+        except (OSError, CatalogError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        snapshot = _fetch(args)
+        if isinstance(snapshot, int):
+            return snapshot
+        catalog = snapshot.catalog
+
+    unknown = {i.upper() for i in args.ignore or []} - RULES.keys()
+    if unknown:
+        print(f"error: unknown rule(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    findings = lint(catalog, ignore=args.ignore or [])
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "server": catalog.server,
+                    "tool_count": len(catalog),
+                    "findings": [f.to_dict() for f in findings],
+                },
+                indent=2,
+            )
+        )
+    else:
+        _print_findings(findings, len(catalog))
+    if args.fail_on == "never":
+        return 0
+    threshold = Severity[args.fail_on.upper()]
+    return 1 if any(f.severity >= threshold for f in findings) else 0
+
+
+def _add_server_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--env", action="append", metavar="KEY=VALUE", help="env var for --cmd")
+    p.add_argument("--header", action="append", metavar="NAME:VALUE", help="HTTP header for --url")
+    p.add_argument("--timeout", type=float, default=30.0, help="seconds per request")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-lens",
@@ -135,14 +222,28 @@ def build_parser() -> argparse.ArgumentParser:
     where.add_argument(
         "--url", help="URL of a Streamable HTTP server, e.g. http://localhost:8000/mcp"
     )
-    lst.add_argument("--env", action="append", metavar="KEY=VALUE", help="env var for --cmd")
-    lst.add_argument(
-        "--header", action="append", metavar="NAME:VALUE", help="HTTP header for --url"
-    )
+    _add_server_args(lst)
     lst.add_argument("--save", metavar="PATH", help="save the catalog as JSON for `inspect`")
     lst.add_argument("--json", action="store_true", help="print machine-readable JSON")
-    lst.add_argument("--timeout", type=float, default=30.0, help="seconds per request")
     lst.set_defaults(func=cmd_list)
+
+    lnt = sub.add_parser("lint", help="check tool names, descriptions and input schemas")
+    lnt.add_argument("catalog", nargs="?", help="saved tools/list JSON (or use --cmd / --url)")
+    lnt.add_argument("--cmd", help="command that starts a stdio server")
+    lnt.add_argument("--url", help="URL of a Streamable HTTP server")
+    _add_server_args(lnt)
+    lnt.add_argument(
+        "--ignore", action="append", metavar="RULE", help="skip a rule, e.g. ML011 (repeatable)"
+    )
+    lnt.add_argument(
+        "--fail-on",
+        choices=["error", "warning", "info", "never"],
+        default="error",
+        help="exit 1 if any finding is this severe or worse (default: error)",
+    )
+    lnt.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    lnt.add_argument("--rules", action="store_true", help="list every rule and exit")
+    lnt.set_defaults(func=cmd_lint)
     return parser
 
 

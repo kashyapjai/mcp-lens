@@ -68,13 +68,42 @@ ping          0       0         0
 
 `inspect` reads a file saved by `list --save`, or any JSON saved from a `tools/list` response (a bare list, a `{"tools": [...]}` object or the full JSON-RPC response). Add `--json` for machine-readable output.
 
+### Lint tool definitions
+
+```bash
+mcp-lens lint --cmd "python tests/servers/notes_server.py"
+```
+
+```
+error    ML010  delete_note: no description; the model only has the name to go on
+warning  ML023  add_note.body: no description; say what goes here and in what format
+warning  ML023  add_note.title: no description; say what goes here and in what format
+warning  ML023  delete_note.title: no description; say what goes here and in what format
+warning  ML023  search_notes.limit: no description; say what goes here and in what format
+warning  ML023  search_notes.query: no description; say what goes here and in what format
+
+3 tools checked: 1 error, 5 warnings, 0 info
+```
+
+`lint` takes a saved catalog, `--cmd` or `--url`. It exits 1 when any finding is an error, so it can gate a CI job; change that with `--fail-on warning` or `--fail-on never`. Skip a rule with `--ignore ML023`, and add `--json` for machine-readable output. All 13 rules are listed in [docs/rules.md](docs/rules.md).
+
+## How it works
+
+When an agent uses an MCP server, the model never sees the server's code. It sees one thing: the catalog that `tools/list` returns, with a name, a description and a JSON Schema for each tool. Every tool call the model makes is a guess based on that text. So mcp-lens treats the catalog as the thing to test.
+
+1. **Get the catalog.** `list` and `lint` start a stdio server or connect to a Streamable HTTP URL with the official MCP Python SDK, run the `initialize` handshake, and page through `tools/list`. The result is a typed `ToolCatalog`, which is the same object whether it came from a live server or a saved JSON file.
+2. **Lint it.** Each rule is a small pure function from catalog to findings. Some check the spec (names must match the SEP-986 pattern, `inputSchema` must be an object, `required` fields must exist). Others check what makes a model choose badly: missing or one-word descriptions, arguments with no description, and pairs of tools whose names or descriptions are near-duplicates. Name similarity uses `difflib`'s ratio; description overlap uses word-set Jaccard with stop words removed. Thresholds are constants at the top of `lint.py`.
+3. **Report.** Findings are sorted by severity and printed as text or JSON, and the exit code says whether the catalog passes.
+
+The linter is static and free to run. It finds the problems you can see by reading the catalog. The next step (days 4-5) is the dynamic part: sending real prompts to real models and scoring whether they pick the right tool with the right arguments, because some confusions only show up when a model actually tries.
+
 ## Roadmap
 
 | Day | Milestone | Status |
 | --- | --- | --- |
 | 1 | Package, typed tool model, `inspect` command, tests and CI | done |
 | 2 | Connect to a live MCP server over stdio and HTTP and list its tools | done |
-| 3 | Lint rules for tool names, descriptions and schemas | |
+| 3 | Lint rules for tool names, descriptions and schemas | done |
 | 4 | Test-case format: prompt, expected tool, expected arguments | |
 | 5 | Runner that scores tool selection on Gemini and Claude | |
 | 6 | Latency and token-cost report | |
