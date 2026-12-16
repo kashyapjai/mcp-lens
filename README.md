@@ -19,6 +19,41 @@ An MCP server with dozens of tools can look fine in a unit test and still fail i
 
 ```bash
 pip install -e .
+```
+
+### List the tools of a live server
+
+Over stdio, mcp-lens starts the server for you:
+
+```bash
+mcp-lens list --cmd "python tests/servers/notes_server.py" --save notes.json
+```
+
+```
+notes-test 1.2.3 (protocol 2025-11-25)
+connected in 748 ms, listed 3 tools in 5 ms over 1 page(s)
+
+TOOL          PARAMS  REQUIRED  DESC CHARS
+add_note      2       1         46
+search_notes  2       1         42
+delete_note   1       1         0
+
+3 tools
+
+saved to notes.json
+```
+
+Over Streamable HTTP, point it at a running server. Pass auth or other headers with `--header`:
+
+```bash
+mcp-lens list --url http://localhost:8000/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+Use `--env KEY=VALUE` to pass environment variables to a stdio server, and `--json` for machine-readable output. Pagination is followed automatically.
+
+### Inspect a saved catalog
+
+```bash
 mcp-lens inspect tests/fixtures/weather_server.json
 ```
 
@@ -31,14 +66,14 @@ ping          0       0         0
 3 tools
 ```
 
-`inspect` reads a JSON file saved from a server's `tools/list` response (a bare list, a `{"tools": [...]}` object or the full JSON-RPC response). Add `--json` for machine-readable output.
+`inspect` reads a file saved by `list --save`, or any JSON saved from a `tools/list` response (a bare list, a `{"tools": [...]}` object or the full JSON-RPC response). Add `--json` for machine-readable output.
 
 ## Roadmap
 
 | Day | Milestone | Status |
 | --- | --- | --- |
 | 1 | Package, typed tool model, `inspect` command, tests and CI | done |
-| 2 | Connect to a live MCP server over stdio and HTTP and list its tools | |
+| 2 | Connect to a live MCP server over stdio and HTTP and list its tools | done |
 | 3 | Lint rules for tool names, descriptions and schemas | |
 | 4 | Test-case format: prompt, expected tool, expected arguments | |
 | 5 | Runner that scores tool selection on Gemini and Claude | |

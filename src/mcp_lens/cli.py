@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import shlex
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from mcp_lens import __version__
 from mcp_lens.models import CatalogError, ToolCatalog, load_catalog
@@ -61,6 +64,58 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pairs(items: Sequence[str] | None, sep: str, what: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in items or []:
+        key, found, value = item.partition(sep)
+        if not found or not key.strip():
+            raise ValueError(f"bad {what} {item!r}: expected KEY{sep}VALUE")
+        out[key.strip()] = value.strip() if sep == ":" else value
+    return out
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    # Imported here so `inspect` keeps working without the MCP SDK's import cost.
+    from mcp_lens.client import ConnectionFailed, ServerTarget, fetch_snapshot
+
+    try:
+        if args.url:
+            target = ServerTarget.http(args.url, headers=_pairs(args.header, ":", "header"))
+        else:
+            argv = shlex.split(args.cmd)
+            if not argv:
+                raise ValueError("--cmd is empty")
+            target = ServerTarget.stdio(argv[0], argv[1:], env=_pairs(args.env, "=", "env") or None)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        snapshot = asyncio.run(fetch_snapshot(target, timeout=args.timeout))
+    except ConnectionFailed as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    data = snapshot.to_dict()
+    if args.save:
+        Path(args.save).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+
+    name = snapshot.server_name or "unknown server"
+    version = f" {snapshot.server_version}" if snapshot.server_version else ""
+    print(f"{name}{version} (protocol {snapshot.protocol_version or 'unknown'})")
+    print(
+        f"connected in {snapshot.connect_ms:.0f} ms, listed {len(snapshot.catalog)} tools "
+        f"in {snapshot.list_ms:.0f} ms over {snapshot.pages} page(s)\n"
+    )
+    _print_table(snapshot.catalog)
+    if args.save:
+        print(f"\nsaved to {args.save}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-lens",
@@ -73,6 +128,21 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("catalog", help="path to a JSON file saved from tools/list")
     inspect.add_argument("--json", action="store_true", help="print machine-readable JSON")
     inspect.set_defaults(func=cmd_inspect)
+
+    lst = sub.add_parser("list", help="connect to a live MCP server and list its tools")
+    where = lst.add_mutually_exclusive_group(required=True)
+    where.add_argument("--cmd", help='command that starts a stdio server, e.g. "python server.py"')
+    where.add_argument(
+        "--url", help="URL of a Streamable HTTP server, e.g. http://localhost:8000/mcp"
+    )
+    lst.add_argument("--env", action="append", metavar="KEY=VALUE", help="env var for --cmd")
+    lst.add_argument(
+        "--header", action="append", metavar="NAME:VALUE", help="HTTP header for --url"
+    )
+    lst.add_argument("--save", metavar="PATH", help="save the catalog as JSON for `inspect`")
+    lst.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    lst.add_argument("--timeout", type=float, default=30.0, help="seconds per request")
+    lst.set_defaults(func=cmd_list)
     return parser
 
 
