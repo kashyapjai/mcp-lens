@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-lens"
+dynamic = ["version"]
+description = "Test and benchmark MCP servers: lint tool definitions, score tool selection, report latency and cost."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jai Kashyap" }]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["mcp", "model-context-protocol", "llm", "evals", "agents", "testing"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Testing",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.6", "mypy>=1.10"]
+
+[project.scripts]
+mcp-lens = "mcp_lens.cli:main"
+
+[tool.hatch.version]
+path = "src/mcp_lens/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_lens"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --cov=mcp_lens --cov-report=term-missing"
+
+[tool.coverage.run]
+omit = ["src/mcp_lens/__main__.py"]

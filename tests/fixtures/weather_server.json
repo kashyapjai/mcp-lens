@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "get_forecast",
+        "description": "Get the weather forecast for a city for the next 1 to 7 days.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {"type": "string", "description": "City name, for example 'Delhi'"},
+            "days": {"type": "integer", "description": "Number of days, 1 to 7"}
+          },
+          "required": ["city"]
+        }
+      },
+      {
+        "name": "get_alerts",
+        "description": "List active weather alerts for a region.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "region": {"type": ["string", "null"]}
+          }
+        }
+      },
+      {
+        "name": "ping",
+        "inputSchema": {"type": "object"}
+      }
+    ]
+  }
+}
