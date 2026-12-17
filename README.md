@@ -125,6 +125,33 @@ info     CS010  no case calls 'delete_note'
 
 The format, matchers and checks are in [docs/cases.md](docs/cases.md).
 
+### Score what models actually did
+
+`score` grades recorded tool calls against a suite. The records can come from your own agent's logs or any eval harness, one JSON line per case and model:
+
+```bash
+mcp-lens score examples/notes.cases.yaml examples/notes.sample-results.jsonl
+```
+
+```
+MODEL           PASSED  ACCURACY  RIGHT TOOL  RIGHT ARGS  MEDIAN   TOKENS IN / OUT
+sample-model-a  4/6     67%       83%         80%         800 ms   2,399 / 121
+sample-model-b  3/6     50%       67%         75%         1250 ms  -
+
+sample-model-a
+  FAIL  search-top-three: argument 'limit' is 5; expected 3
+  FAIL  no-tool-for-thanks: called 'search_notes'; expected no tool
+  wrong tool: 1 prompt that needed no tool went to search_notes
+
+sample-model-b
+  FAIL  save-title-only: called 'search_notes'; expected 'add_note'
+  FAIL  delete-groceries: unexpected argument 'confirm'
+  MISS  no-tool-for-thanks: no result
+  wrong tool: 1 prompt for add_note went to search_notes
+```
+
+The sample results file is hand-written to show the format, not a real model run. A missing result counts as a failure, so skipping hard cases can't raise a score. Add `--min-accuracy 0.9` to fail CI below 90%. The format and every column are explained in [docs/scoring.md](docs/scoring.md).
+
 ### Run it in GitHub Actions
 
 Add mcp-lens to the CI of any repo that has an MCP server, so a renamed tool, a deleted description or a stale test case fails the pull request instead of reaching users:
@@ -162,7 +189,9 @@ When an agent uses an MCP server, the model never sees the server's code. It see
 3. **Report.** Findings are sorted by severity and printed as text or JSON, and the exit code says whether the catalog passes.
 4. **Define what "correct" means.** A test suite pairs prompts with the tool and arguments a good model should produce. Scoring keeps two results per case, right tool and right arguments, because "picked the wrong tool" and "picked the right tool but got the date format wrong" need different fixes (rename or split tools versus better argument descriptions). Before any model is called, the suite is checked against the live catalog, and literal expected values are validated with `jsonschema` against each argument's own schema, so a stale suite fails fast and for free.
 
-The linter and the suite check are static and free to run. The next step (day 5) is the dynamic part: sending each prompt to real models with the server's tools attached and scoring the calls they make, because some confusions only show up when a model actually tries.
+5. **Score real behaviour.** Recorded calls are graded case by case and rolled up per model into accuracy, right-tool rate and right-arguments rate, plus a list of wrong-tool picks (prompts meant for tool A that went to tool B). Those pairs point straight at the tools whose names or descriptions overlap. A missing result counts as a failure, so the score can't be gamed by skipping cases.
+
+The linter and the suite check are static and free to run. Scoring works on calls recorded anywhere. The next step is the runner that produces those records itself: sending each prompt to Gemini and Claude with the server's tools attached.
 
 ## Roadmap
 
@@ -172,7 +201,7 @@ The linter and the suite check are static and free to run. The next step (day 5)
 | 2 | Connect to a live MCP server over stdio and HTTP and list its tools | done |
 | 3 | Lint rules for tool names, descriptions and schemas | done |
 | 4 | Test-case format: prompt, expected tool, expected arguments | done |
-| 5 | Runner that scores tool selection on Gemini and Claude | |
+| 5 | Runner that scores tool selection on Gemini and Claude | scoring done; model runner next |
 | 6 | Latency and token-cost report | |
 | 7 | Benchmark three open-source MCP servers and publish results | |
 | 8 | GitHub Action for CI | done (built early) |

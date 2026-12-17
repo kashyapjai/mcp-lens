@@ -1,0 +1,11 @@
+{"case": "save-groceries", "model": "sample-model-a", "tool": "add_note", "args": {"title": "groceries", "body": "milk, eggs and bread"}, "latency_ms": 910, "input_tokens": 402, "output_tokens": 28}
+{"case": "save-title-only", "model": "sample-model-a", "tool": "add_note", "args": {"title": "Call the landlord"}, "latency_ms": 780, "input_tokens": 398, "output_tokens": 19}
+{"case": "search-trip", "model": "sample-model-a", "tool": "search_notes", "args": {"query": "Goa trip"}, "latency_ms": 820, "input_tokens": 399, "output_tokens": 18}
+{"case": "search-top-three", "model": "sample-model-a", "tool": "search_notes", "args": {"query": "invoices", "limit": 5}, "latency_ms": 860, "input_tokens": 404, "output_tokens": 22}
+{"case": "delete-groceries", "model": "sample-model-a", "tool": "delete_note", "args": {"title": "groceries"}, "latency_ms": 750, "input_tokens": 401, "output_tokens": 17}
+{"case": "no-tool-for-thanks", "model": "sample-model-a", "tool": "search_notes", "args": {"query": "thanks"}, "latency_ms": 700, "input_tokens": 395, "output_tokens": 17}
+{"case": "save-groceries", "model": "sample-model-b", "tool": "add_note", "args": {"title": "groceries", "body": "Milk, eggs, bread"}, "latency_ms": 1320}
+{"case": "save-title-only", "model": "sample-model-b", "tool": "search_notes", "args": {"query": "call the landlord"}, "latency_ms": 1250}
+{"case": "search-trip", "model": "sample-model-b", "tool": "search_notes", "args": {"query": "goa"}, "latency_ms": 1180}
+{"case": "search-top-three", "model": "sample-model-b", "tool": "search_notes", "args": {"query": "invoice", "limit": 3}, "latency_ms": 1290}
+{"case": "delete-groceries", "model": "sample-model-b", "tool": "delete_note", "args": {"title": "groceries", "confirm": true}, "latency_ms": 1210}

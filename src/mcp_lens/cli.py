@@ -19,6 +19,7 @@ from mcp_lens.models import CatalogError, ToolCatalog, load_catalog
 
 if TYPE_CHECKING:
     from mcp_lens.client import ServerTarget, Snapshot
+    from mcp_lens.report import ModelReport
 
 
 def _summary(catalog: ToolCatalog) -> dict[str, object]:
@@ -264,6 +265,95 @@ def cmd_cases(args: argparse.Namespace) -> int:
     return 1 if any(i.severity is Severity.ERROR for i in issues) else 0
 
 
+def _table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+    all_rows = [tuple(headers), *rows]
+    widths = [max(len(r[i]) for r in all_rows) for i in range(len(headers))]
+    for row in all_rows:
+        print("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
+
+
+def _confusion(expected: str, called: str, n: int) -> str:
+    from mcp_lens.report import NO_TOOL
+
+    if expected == NO_TOOL:
+        return f"{_plural(n, 'prompt')} that needed no tool went to {called}"
+    if called == NO_TOOL:
+        return f"{_plural(n, 'prompt')} for {expected} got no tool call"
+    return f"{_plural(n, 'prompt')} for {expected} went to {called}"
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    from mcp_lens import report as rp
+
+    try:
+        suite = load_suite(args.suite)
+        reports = rp.build_report(suite, rp.load_results(args.results))
+    except (OSError, SuiteError, rp.ResultsError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps({"suite": suite.name, "models": [m.to_dict() for m in reports]}, indent=2))
+    else:
+        _table(rp.SUMMARY_HEADERS, rp.summary_rows(reports))
+        for m in reports:
+            if not (m.failures or m.missing):
+                continue
+            print(f"\n{m.model}")
+            for g in m.failures:
+                print(f"  FAIL  {g.record.case}: {'; '.join(g.result.problems)}")
+            for case_id in m.missing:
+                print(f"  MISS  {case_id}: no result")
+            for expected, called, n in m.confusions:
+                print(f"  wrong tool: {_confusion(expected, called, n)}")
+    if args.github:
+        _github_score(suite, reports, args.results)
+
+    if args.min_accuracy is None:
+        return 0
+    low = [m for m in reports if m.accuracy < args.min_accuracy]
+    for m in low:
+        print(
+            f"error: {m.model} accuracy {rp.percent(m.accuracy)} is below "
+            f"{rp.percent(args.min_accuracy)}",
+            file=sys.stderr,
+        )
+    return 1 if low else 0
+
+
+def _github_score(suite: Suite, reports: Sequence[ModelReport], path: str) -> None:
+    from mcp_lens import report as rp
+
+    for m in reports:
+        for g in m.failures:
+            print(
+                gh.annotation(
+                    Severity.ERROR,
+                    f"{m.model} {g.record.case}",
+                    "; ".join(g.result.problems),
+                    file=path,
+                )
+            )
+    headline = f"**{suite.name}**: {_plural(len(suite), 'case')}, {_plural(len(reports), 'model')}."
+    md = gh.markdown_table(
+        "mcp-lens score",
+        headline,
+        [h.title() for h in rp.SUMMARY_HEADERS],
+        rp.summary_rows(reports),
+    )
+    confusion_rows = [
+        (m.model, f"`{e}`", f"`{c}`", str(n)) for m in reports for e, c, n in m.confusions
+    ]
+    if confusion_rows:
+        md += "\n" + gh.markdown_table(
+            "Wrong-tool picks",
+            "Prompts meant for one tool that went to another.",
+            ["Model", "Expected", "Called", "Prompts"],
+            confusion_rows,
+        )
+    gh.write_summary(md)
+
+
 def _add_catalog_source(p: argparse.ArgumentParser) -> None:
     p.add_argument("catalog", nargs="?", help="saved tools/list JSON (or use --cmd / --url)")
     p.add_argument("--cmd", help="command that starts a stdio server")
@@ -310,6 +400,13 @@ def _add_server_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--env", action="append", metavar="KEY=VALUE", help="env var for --cmd")
     p.add_argument("--header", action="append", metavar="NAME:VALUE", help="HTTP header for --url")
     p.add_argument("--timeout", type=float, default=30.0, help="seconds per request")
+
+
+def _fraction(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError("must be between 0 and 1")
+    return value
 
 
 GITHUB_HELP = "also print GitHub Actions annotations and write the job summary"
@@ -363,6 +460,19 @@ def build_parser() -> argparse.ArgumentParser:
     cas.add_argument("--json", action="store_true", help="print machine-readable JSON")
     cas.add_argument("--github", action="store_true", help=GITHUB_HELP)
     cas.set_defaults(func=cmd_cases)
+
+    sco = sub.add_parser("score", help="grade recorded tool calls against a test-case suite")
+    sco.add_argument("suite", help="YAML or JSON file of test cases")
+    sco.add_argument("results", help="JSON Lines file of recorded calls, one per case and model")
+    sco.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    sco.add_argument("--github", action="store_true", help=GITHUB_HELP)
+    sco.add_argument(
+        "--min-accuracy",
+        type=_fraction,
+        metavar="0-1",
+        help="exit 1 if any model's accuracy is below this, e.g. 0.9",
+    )
+    sco.set_defaults(func=cmd_score)
     return parser
 
 
