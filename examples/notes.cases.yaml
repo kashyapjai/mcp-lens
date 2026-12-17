@@ -1,0 +1,48 @@
+# Test cases for tests/servers/notes_server.py.
+# Check them against the server with:
+#   mcp-lens cases examples/notes.cases.yaml --cmd "python tests/servers/notes_server.py"
+cases:
+  - id: save-groceries
+    prompt: "Save a note called groceries: milk, eggs and bread"
+    expect:
+      tool: add_note
+      args:
+        title: groceries
+        body: {$contains: milk}
+
+  - id: save-title-only
+    prompt: "Make a note titled 'call the landlord'"
+    expect:
+      tool: add_note
+      args:
+        title: {$regex: "(?i)call the landlord"}
+
+  - id: search-trip
+    prompt: "Do I have any notes about the Goa trip?"
+    expect:
+      tool: search_notes
+      args:
+        query: {$regex: "(?i)goa"}
+
+  - id: search-top-three
+    prompt: "Show me just the top 3 notes that mention invoices"
+    expect:
+      tool: search_notes
+      args:
+        query: {$contains: invoice}
+        limit: 3
+    tags: [arguments]
+
+  - id: delete-groceries
+    prompt: "I bought everything, delete the groceries note"
+    expect:
+      tool: delete_note
+      args:
+        title: groceries
+      strict: true
+
+  - id: no-tool-for-thanks
+    prompt: "Thanks, that's all for now"
+    expect:
+      tool: null
+    tags: [negative]

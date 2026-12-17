@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mcp_lens import __version__
+from mcp_lens.cases import SuiteError, check_suite, coverage, load_suite
 from mcp_lens.lint import RULES, Finding, Severity, lint
 from mcp_lens.models import CatalogError, ToolCatalog, load_catalog
 
@@ -152,26 +153,76 @@ def _print_findings(findings: Sequence[Finding], tool_count: int) -> None:
     )
 
 
-def cmd_lint(args: argparse.Namespace) -> int:
-    if args.rules:
-        for r in RULES.values():
-            print(f"{r.id}  {r.name:<27} {r.severity!s:<7}  {r.summary}")
-        return 0
+def _catalog_from(args: argparse.Namespace) -> ToolCatalog | int:
+    """Load the catalog from a file, --cmd or --url. Returns an exit code on failure."""
     sources = [s for s in (args.catalog, args.cmd, args.url) if s]
     if len(sources) != 1:
         print("error: give exactly one of CATALOG, --cmd or --url", file=sys.stderr)
         return 2
     if args.catalog:
         try:
-            catalog = load_catalog(args.catalog)
+            return load_catalog(args.catalog)
         except (OSError, CatalogError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    snapshot = _fetch(args)
+    return snapshot if isinstance(snapshot, int) else snapshot.catalog
+
+
+def cmd_cases(args: argparse.Namespace) -> int:
+    try:
+        suite = load_suite(args.suite)
+    except (OSError, SuiteError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    catalog = _catalog_from(args)
+    if isinstance(catalog, int):
+        return catalog
+    issues = check_suite(suite, catalog)
+    covered, total = coverage(suite, catalog)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "suite": suite.name,
+                    "server": catalog.server,
+                    "case_count": len(suite),
+                    "tools_covered": covered,
+                    "tool_count": total,
+                    "issues": [i.to_dict() for i in issues],
+                },
+                indent=2,
+            )
+        )
     else:
-        snapshot = _fetch(args)
-        if isinstance(snapshot, int):
-            return snapshot
-        catalog = snapshot.catalog
+        for i in issues:
+            where = f"{i.case}: " if i.case else ""
+            print(f"{i.severity!s:<7}  {i.code}  {where}{i.message}")
+        if issues:
+            print()
+        errors = sum(i.severity is Severity.ERROR for i in issues)
+        print(
+            f"{_plural(len(suite), 'case')} cover {covered} of {_plural(total, 'tool')}: "
+            f"{_plural(errors, 'error')}"
+        )
+    return 1 if any(i.severity is Severity.ERROR for i in issues) else 0
+
+
+def _add_catalog_source(p: argparse.ArgumentParser) -> None:
+    p.add_argument("catalog", nargs="?", help="saved tools/list JSON (or use --cmd / --url)")
+    p.add_argument("--cmd", help="command that starts a stdio server")
+    p.add_argument("--url", help="URL of a Streamable HTTP server")
+    _add_server_args(p)
+
+
+def cmd_lint(args: argparse.Namespace) -> int:
+    if args.rules:
+        for r in RULES.values():
+            print(f"{r.id}  {r.name:<27} {r.severity!s:<7}  {r.summary}")
+        return 0
+    catalog = _catalog_from(args)
+    if isinstance(catalog, int):
+        return catalog
 
     unknown = {i.upper() for i in args.ignore or []} - RULES.keys()
     if unknown:
@@ -228,10 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     lst.set_defaults(func=cmd_list)
 
     lnt = sub.add_parser("lint", help="check tool names, descriptions and input schemas")
-    lnt.add_argument("catalog", nargs="?", help="saved tools/list JSON (or use --cmd / --url)")
-    lnt.add_argument("--cmd", help="command that starts a stdio server")
-    lnt.add_argument("--url", help="URL of a Streamable HTTP server")
-    _add_server_args(lnt)
+    _add_catalog_source(lnt)
     lnt.add_argument(
         "--ignore", action="append", metavar="RULE", help="skip a rule, e.g. ML011 (repeatable)"
     )
@@ -244,6 +292,14 @@ def build_parser() -> argparse.ArgumentParser:
     lnt.add_argument("--json", action="store_true", help="print machine-readable JSON")
     lnt.add_argument("--rules", action="store_true", help="list every rule and exit")
     lnt.set_defaults(func=cmd_lint)
+
+    cas = sub.add_parser(
+        "cases", help="check a test-case suite against a server's tools before a model run"
+    )
+    cas.add_argument("suite", help="YAML or JSON file of test cases")
+    _add_catalog_source(cas)
+    cas.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    cas.set_defaults(func=cmd_cases)
     return parser
 
 

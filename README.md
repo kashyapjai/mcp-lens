@@ -87,6 +87,44 @@ warning  ML023  search_notes.query: no description; say what goes here and in wh
 
 `lint` takes a saved catalog, `--cmd` or `--url`. It exits 1 when any finding is an error, so it can gate a CI job; change that with `--fail-on warning` or `--fail-on never`. Skip a rule with `--ignore ML023`, and add `--json` for machine-readable output. All 13 rules are listed in [docs/rules.md](docs/rules.md).
 
+### Write test cases
+
+A suite says, for each prompt, which tool a good model should call and with what arguments. Values can be exact or use a matcher like `{$contains: milk}` or `{$regex: "(?i)goa"}`, and `tool: null` marks prompts that need no tool:
+
+```yaml
+cases:
+  - id: save-groceries
+    prompt: "Save a note called groceries: milk, eggs and bread"
+    expect:
+      tool: add_note
+      args:
+        title: groceries
+        body: {$contains: milk}
+```
+
+Before spending money on a model run, `cases` checks the suite against the server's real tools:
+
+```bash
+mcp-lens cases examples/notes.cases.yaml --cmd "python tests/servers/notes_server.py"
+```
+
+```
+6 cases cover 3 of 3 tools: 0 errors
+```
+
+It catches cases that could never pass, such as a renamed tool, an argument the schema doesn't have, or an expected value of the wrong type:
+
+```
+error    CS002  save-groceries: 'add_note' has no argument 'tags'
+error    CS003  search-top-three: expected limit='3' breaks its schema: '3' is not of type 'integer'
+error    CS001  delete-it: tool 'remove_note' is not on the server
+info     CS010  no case calls 'delete_note'
+
+3 cases cover 2 of 3 tools: 3 errors
+```
+
+The format, matchers and checks are in [docs/cases.md](docs/cases.md).
+
 ## How it works
 
 When an agent uses an MCP server, the model never sees the server's code. It sees one thing: the catalog that `tools/list` returns, with a name, a description and a JSON Schema for each tool. Every tool call the model makes is a guess based on that text. So mcp-lens treats the catalog as the thing to test.
@@ -94,8 +132,9 @@ When an agent uses an MCP server, the model never sees the server's code. It see
 1. **Get the catalog.** `list` and `lint` start a stdio server or connect to a Streamable HTTP URL with the official MCP Python SDK, run the `initialize` handshake, and page through `tools/list`. The result is a typed `ToolCatalog`, which is the same object whether it came from a live server or a saved JSON file.
 2. **Lint it.** Each rule is a small pure function from catalog to findings. Some check the spec (names must match the SEP-986 pattern, `inputSchema` must be an object, `required` fields must exist). Others check what makes a model choose badly: missing or one-word descriptions, arguments with no description, and pairs of tools whose names or descriptions are near-duplicates. Name similarity uses `difflib`'s ratio; description overlap uses word-set Jaccard with stop words removed. Thresholds are constants at the top of `lint.py`.
 3. **Report.** Findings are sorted by severity and printed as text or JSON, and the exit code says whether the catalog passes.
+4. **Define what "correct" means.** A test suite pairs prompts with the tool and arguments a good model should produce. Scoring keeps two results per case, right tool and right arguments, because "picked the wrong tool" and "picked the right tool but got the date format wrong" need different fixes (rename or split tools versus better argument descriptions). Before any model is called, the suite is checked against the live catalog, and literal expected values are validated with `jsonschema` against each argument's own schema, so a stale suite fails fast and for free.
 
-The linter is static and free to run. It finds the problems you can see by reading the catalog. The next step (days 4-5) is the dynamic part: sending real prompts to real models and scoring whether they pick the right tool with the right arguments, because some confusions only show up when a model actually tries.
+The linter and the suite check are static and free to run. The next step (day 5) is the dynamic part: sending each prompt to real models with the server's tools attached and scoring the calls they make, because some confusions only show up when a model actually tries.
 
 ## Roadmap
 
@@ -104,7 +143,7 @@ The linter is static and free to run. It finds the problems you can see by readi
 | 1 | Package, typed tool model, `inspect` command, tests and CI | done |
 | 2 | Connect to a live MCP server over stdio and HTTP and list its tools | done |
 | 3 | Lint rules for tool names, descriptions and schemas | done |
-| 4 | Test-case format: prompt, expected tool, expected arguments | |
+| 4 | Test-case format: prompt, expected tool, expected arguments | done |
 | 5 | Runner that scores tool selection on Gemini and Claude | |
 | 6 | Latency and token-cost report | |
 | 7 | Benchmark three open-source MCP servers and publish results | |
