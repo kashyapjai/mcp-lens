@@ -125,6 +125,34 @@ info     CS010  no case calls 'delete_note'
 
 The format, matchers and checks are in [docs/cases.md](docs/cases.md).
 
+### Run it in GitHub Actions
+
+Add mcp-lens to the CI of any repo that has an MCP server, so a renamed tool, a deleted description or a stale test case fails the pull request instead of reaching users:
+
+```yaml
+# .github/workflows/mcp-lens.yml
+name: mcp-lens
+on: [push, pull_request]
+jobs:
+  mcp-lens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt   # whatever your server needs
+      - uses: kashyapjai/mcp-lens@main
+        with:
+          cmd: python server.py                 # or url: / catalog:
+          cases: tests/tools.cases.yaml         # optional
+          fail-on: warning                      # default: error
+```
+
+Findings show up as annotations on the run (on the exact line of a failing test case), and the job summary gets a table of every finding. For an HTTP server, use `url:` and pass auth with `headers:`, taking the token from a secret. The full list of inputs is in [action.yml](action.yml). mcp-lens installs into its own virtualenv, so it never changes the Python your server runs on.
+
+This repo runs its own action in CI on every push, against the example server and against a catalog that is meant to fail.
+
 ## How it works
 
 When an agent uses an MCP server, the model never sees the server's code. It sees one thing: the catalog that `tools/list` returns, with a name, a description and a JSON Schema for each tool. Every tool call the model makes is a guess based on that text. So mcp-lens treats the catalog as the thing to test.
@@ -147,7 +175,7 @@ The linter and the suite check are static and free to run. The next step (day 5)
 | 5 | Runner that scores tool selection on Gemini and Claude | |
 | 6 | Latency and token-cost report | |
 | 7 | Benchmark three open-source MCP servers and publish results | |
-| 8 | GitHub Action for CI | |
+| 8 | GitHub Action for CI | done (built early) |
 | 9 | Docs, demo and v0.1 release | |
 | 10 | Write-up of findings | |
 

@@ -34,3 +34,34 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest
+
+  # Runs this repo's own action the way another repo would use it.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mcp>=2.3,<3" # the example server needs the MCP SDK
+
+      - name: Live server and test cases (should pass)
+        uses: ./
+        with:
+          cmd: python tests/servers/notes_server.py
+          cases: examples/notes.cases.yaml
+          # The test server leaves out a docstring and argument docs on purpose.
+          ignore: ML010, ML023
+
+      - name: Catalog with a missing description (should fail)
+        id: broken
+        uses: ./
+        continue-on-error: true
+        with:
+          catalog: tests/fixtures/weather_server.json
+
+      - name: Check the broken catalog failed
+        if: steps.broken.outcome != 'failure'
+        run: |
+          echo "expected mcp-lens to fail on tests/fixtures/weather_server.json"
+          exit 1

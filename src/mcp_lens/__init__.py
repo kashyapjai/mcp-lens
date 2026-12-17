@@ -3,4 +3,4 @@
 from mcp_lens.models import Tool, ToolCatalog, load_catalog
 
 __all__ = ["Tool", "ToolCatalog", "__version__", "load_catalog"]
-__version__ = "0.0.4"
+__version__ = "0.0.5"

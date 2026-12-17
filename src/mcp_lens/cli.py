@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mcp_lens import __version__
-from mcp_lens.cases import SuiteError, check_suite, coverage, load_suite
+from mcp_lens import github as gh
+from mcp_lens.cases import Issue, Suite, SuiteError, check_suite, coverage, load_suite
 from mcp_lens.lint import RULES, Finding, Severity, lint
 from mcp_lens.models import CatalogError, ToolCatalog, load_catalog
 
@@ -153,6 +154,59 @@ def _print_findings(findings: Sequence[Finding], tool_count: int) -> None:
     )
 
 
+def _counts(severities: Sequence[Severity]) -> str:
+    n = {s: severities.count(s) for s in Severity}
+    return (
+        f"{_plural(n[Severity.ERROR], 'error')}, {_plural(n[Severity.WARNING], 'warning')}, "
+        f"{n[Severity.INFO]} info"
+    )
+
+
+def _github_lint(findings: Sequence[Finding], catalog: ToolCatalog, path: str | None) -> None:
+    for f in findings:
+        where = f.tool or "catalog"
+        if f.param:
+            where += f".{f.param}"
+        print(gh.annotation(f.severity, f"{f.rule} {where}", f.message, file=path))
+    headline = (
+        f"**{catalog.server or 'server'}**: {_plural(len(catalog), 'tool')} checked, "
+        f"{_counts([f.severity for f in findings])}."
+    )
+    rows = [
+        (
+            str(f.severity),
+            f.rule,
+            f"`{f.tool or '(catalog)'}`",
+            f"`{f.param}`" if f.param else "",
+            f.message,
+        )
+        for f in findings
+    ]
+    gh.write_summary(
+        gh.markdown_table(
+            "mcp-lens lint", headline, ["Severity", "Rule", "Tool", "Argument", "Finding"], rows
+        )
+    )
+
+
+def _github_cases(
+    issues: Sequence[Issue], suite: Suite, path: str, covered: int, total: int
+) -> None:
+    lines = gh.case_lines(path)
+    for i in issues:
+        title = f"{i.code} {i.case}" if i.case else i.code
+        line = lines.get(i.case) if i.case else None
+        print(gh.annotation(i.severity, title, i.message, file=path, line=line))
+    headline = (
+        f"**{suite.name}**: {_plural(len(suite), 'case')} cover {covered} of "
+        f"{_plural(total, 'tool')}, {_counts([i.severity for i in issues])}."
+    )
+    rows = [(str(i.severity), i.code, f"`{i.case}`" if i.case else "", i.message) for i in issues]
+    gh.write_summary(
+        gh.markdown_table("mcp-lens cases", headline, ["Severity", "Code", "Case", "Issue"], rows)
+    )
+
+
 def _catalog_from(args: argparse.Namespace) -> ToolCatalog | int:
     """Load the catalog from a file, --cmd or --url. Returns an exit code on failure."""
     sources = [s for s in (args.catalog, args.cmd, args.url) if s]
@@ -205,6 +259,8 @@ def cmd_cases(args: argparse.Namespace) -> int:
             f"{_plural(len(suite), 'case')} cover {covered} of {_plural(total, 'tool')}: "
             f"{_plural(errors, 'error')}"
         )
+    if args.github:
+        _github_cases(issues, suite, args.suite, covered, total)
     return 1 if any(i.severity is Severity.ERROR for i in issues) else 0
 
 
@@ -242,6 +298,8 @@ def cmd_lint(args: argparse.Namespace) -> int:
         )
     else:
         _print_findings(findings, len(catalog))
+    if args.github:
+        _github_lint(findings, catalog, args.catalog)
     if args.fail_on == "never":
         return 0
     threshold = Severity[args.fail_on.upper()]
@@ -252,6 +310,9 @@ def _add_server_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--env", action="append", metavar="KEY=VALUE", help="env var for --cmd")
     p.add_argument("--header", action="append", metavar="NAME:VALUE", help="HTTP header for --url")
     p.add_argument("--timeout", type=float, default=30.0, help="seconds per request")
+
+
+GITHUB_HELP = "also print GitHub Actions annotations and write the job summary"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -291,6 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lnt.add_argument("--json", action="store_true", help="print machine-readable JSON")
     lnt.add_argument("--rules", action="store_true", help="list every rule and exit")
+    lnt.add_argument("--github", action="store_true", help=GITHUB_HELP)
     lnt.set_defaults(func=cmd_lint)
 
     cas = sub.add_parser(
@@ -299,6 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
     cas.add_argument("suite", help="YAML or JSON file of test cases")
     _add_catalog_source(cas)
     cas.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    cas.add_argument("--github", action="store_true", help=GITHUB_HELP)
     cas.set_defaults(func=cmd_cases)
     return parser
 

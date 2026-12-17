@@ -1,0 +1,98 @@
+name: mcp-lens
+description: Lint an MCP server's tool definitions and check its test cases on every push.
+author: Jai Kashyap
+branding:
+  icon: search
+  color: blue
+
+inputs:
+  catalog:
+    description: Path to a saved tools/list JSON file. Use this, cmd or url.
+    required: false
+    default: ""
+  cmd:
+    description: Command that starts a stdio MCP server, e.g. "python server.py".
+    required: false
+    default: ""
+  url:
+    description: URL of a running Streamable HTTP MCP server.
+    required: false
+    default: ""
+  headers:
+    description: HTTP headers for url, one NAME:VALUE per line. Pass tokens from secrets.
+    required: false
+    default: ""
+  cases:
+    description: Path to a YAML or JSON test-case suite to check against the server.
+    required: false
+    default: ""
+  fail-on:
+    description: Fail the lint step on findings this severe or worse (error, warning, info, never).
+    required: false
+    default: error
+  ignore:
+    description: Lint rules to skip, separated by commas or spaces, e.g. "ML011, ML023".
+    required: false
+    default: ""
+  timeout:
+    description: Seconds to wait for each request to the server.
+    required: false
+    default: "30"
+
+runs:
+  using: composite
+  steps:
+    # mcp-lens gets its own virtualenv, so it never changes the Python your server uses.
+    - name: Install mcp-lens
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -c 'import sys; assert sys.version_info >= (3, 10), "mcp-lens needs Python 3.10+"'
+        python3 -m venv "$RUNNER_TEMP/mcp-lens"
+        "$RUNNER_TEMP/mcp-lens/bin/pip" install --quiet "$GITHUB_ACTION_PATH"
+        echo "MCP_LENS=$RUNNER_TEMP/mcp-lens/bin/mcp-lens" >> "$GITHUB_ENV"
+
+    # Inputs reach the scripts through env vars, never pasted into the script text,
+    # so a value with quotes or $(...) in it can't run as shell code.
+    - name: Lint tool definitions
+      shell: bash
+      env:
+        IN_CATALOG: ${{ inputs.catalog }}
+        IN_CMD: ${{ inputs.cmd }}
+        IN_URL: ${{ inputs.url }}
+        IN_HEADERS: ${{ inputs.headers }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        IN_IGNORE: ${{ inputs.ignore }}
+        IN_TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        args=(lint --github --fail-on "$IN_FAIL_ON" --timeout "$IN_TIMEOUT")
+        if [ -n "$IN_CATALOG" ]; then args+=("$IN_CATALOG"); fi
+        if [ -n "$IN_CMD" ]; then args+=(--cmd "$IN_CMD"); fi
+        if [ -n "$IN_URL" ]; then args+=(--url "$IN_URL"); fi
+        while IFS= read -r h; do
+          if [ -n "$h" ]; then args+=(--header "$h"); fi
+        done <<< "$IN_HEADERS"
+        for rule in ${IN_IGNORE//,/ }; do args+=(--ignore "$rule"); done
+        "$MCP_LENS" "${args[@]}"
+
+    - name: Check test cases
+      if: ${{ !cancelled() && inputs.cases != '' }}
+      shell: bash
+      env:
+        IN_CASES: ${{ inputs.cases }}
+        IN_CATALOG: ${{ inputs.catalog }}
+        IN_CMD: ${{ inputs.cmd }}
+        IN_URL: ${{ inputs.url }}
+        IN_HEADERS: ${{ inputs.headers }}
+        IN_TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        args=(cases "$IN_CASES" --github --timeout "$IN_TIMEOUT")
+        if [ -n "$IN_CATALOG" ]; then args+=("$IN_CATALOG"); fi
+        if [ -n "$IN_CMD" ]; then args+=(--cmd "$IN_CMD"); fi
+        if [ -n "$IN_URL" ]; then args+=(--url "$IN_URL"); fi
+        while IFS= read -r h; do
+          if [ -n "$h" ]; then args+=(--header "$h"); fi
+        done <<< "$IN_HEADERS"
+        "$MCP_LENS" "${args[@]}"
