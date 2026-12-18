@@ -65,3 +65,15 @@ jobs:
         run: |
           echo "expected mcp-lens to fail on tests/fixtures/weather_server.json"
           exit 1
+
+      - name: Diff the live server against its saved catalog (should pass)
+        run: |
+          pip install -e .
+          mcp-lens diff examples/notes.tools.json --cmd "python tests/servers/notes_server.py"
+
+      - name: Diff a catalog with breaking changes (should fail)
+        run: |
+          if mcp-lens diff examples/notes.tools.json tests/fixtures/notes_v2.json --github; then
+            echo "expected mcp-lens diff to report breaking changes"
+            exit 1
+          fi

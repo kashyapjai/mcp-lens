@@ -12,6 +12,7 @@ mcp-lens works with, plus a little metadata about the connection.
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -111,7 +112,10 @@ def _transport(target: ServerTarget) -> AbstractAsyncContextManager[Any]:
         args=list(target.args),
         env=dict(target.env) if target.env is not None else None,
     )
-    return stdio_client(params)
+    # The server's stderr goes to the real process stderr. Passing sys.stderr would
+    # break when it has been swapped for an object with no file descriptor (as
+    # pytest's capture does), because the child process needs a real file.
+    return stdio_client(params, errlog=sys.__stderr__ or sys.stderr)
 
 
 def _tool_to_dict(tool: types.Tool) -> dict[str, Any]:

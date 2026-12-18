@@ -13,6 +13,7 @@ An MCP server with dozens of tools can look fine in a unit test and still fail i
 - **Lint** tool names, descriptions and input schemas for problems that confuse models.
 - **Test** tool selection with prompt → expected tool → expected arguments cases.
 - **Score** accuracy per model, with latency and token cost.
+- **Diff** two versions of a server and flag changes that break existing callers.
 - **Gate** changes in CI, so a renamed tool or an edited description can't silently break selection.
 
 ## Quickstart
@@ -152,6 +153,32 @@ sample-model-b
 
 The sample results file is hand-written to show the format, not a real model run. A missing result counts as a failure, so skipping hard cases can't raise a score. Add `--min-accuracy 0.9` to fail CI below 90%. The format and every column are explained in [docs/scoring.md](docs/scoring.md).
 
+### Catch breaking changes before you ship
+
+Renaming a tool, adding a required argument or narrowing a type breaks every agent and prompt already built on your server, and nothing in a unit test notices. `diff` compares a saved catalog (the baseline) with a new one or with a live server, and sorts each change into breaking, risky or safe:
+
+```bash
+mcp-lens diff examples/notes.tools.json tests/fixtures/notes_v2.json
+```
+
+```text
+breaking  MD011  add_note.folder     new required argument; existing calls lack it
+breaking  MD003  delete_note         looks renamed to 'remove_note' (same input schema); callers using the old name fail
+risky     MD020  search_notes        description changed; models may pick this tool differently, so re-run your test cases
+safe      MD016  search_notes.limit  type integer -> number; old values still accepted
+safe      MD012  search_notes.sort   new optional argument
+
+5 changes: 2 breaking, 1 risky, 2 safe.
+```
+
+`notes_v2.json` is a hand-edited copy of the example catalog with five changes made on purpose. Against the live example server, the same command prints `No changes` and exits 0:
+
+```bash
+mcp-lens diff examples/notes.tools.json --cmd "python tests/servers/notes_server.py"
+```
+
+By default the exit code is 1 when anything is breaking. Use `--fail-on risky` to also fail on edited descriptions, or `--fail-on never` to only report. `--json` and `--github` (annotations) work as they do for `lint`. A rename is reported when a removed tool and an added tool have the same input schema; otherwise they show as one removal and one addition. Every code is listed in [docs/diff.md](docs/diff.md).
+
 ### Run it in GitHub Actions
 
 Add mcp-lens to the CI of any repo that has an MCP server, so a renamed tool, a deleted description or a stale test case fails the pull request instead of reaching users:
@@ -205,6 +232,7 @@ The linter and the suite check are static and free to run. Scoring works on call
 | 6 | Latency and token-cost report | |
 | 7 | Benchmark three open-source MCP servers and publish results | |
 | 8 | GitHub Action for CI | done (built early) |
+| extra | `diff` command for breaking changes between versions | done |
 | 9 | Docs, demo and v0.1 release | |
 | 10 | Write-up of findings | |
 

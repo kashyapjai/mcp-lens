@@ -1,0 +1,86 @@
+{
+  "server": {
+    "name": "notes-test",
+    "version": "2.0.0",
+    "protocolVersion": "2025-11-25"
+  },
+  "tools": [
+    {
+      "name": "add_note",
+      "description": "Save a note with a title and an optional body.",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "default": "",
+            "title": "Body",
+            "type": "string"
+          },
+          "folder": {
+            "type": "string",
+            "enum": [
+              "work",
+              "personal"
+            ],
+            "description": "Folder to save the note in."
+          }
+        },
+        "required": [
+          "title",
+          "folder"
+        ],
+        "type": "object",
+        "title": "add_noteArguments"
+      }
+    },
+    {
+      "name": "search_notes",
+      "description": "Search notes by title or body text.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "title": "Limit",
+            "type": "number"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "newest",
+              "oldest"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object",
+        "title": "search_notesArguments"
+      }
+    },
+    {
+      "name": "remove_note",
+      "description": "",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object",
+        "title": "remove_noteArguments"
+      }
+    }
+  ]
+}

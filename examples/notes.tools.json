@@ -1,0 +1,75 @@
+{
+  "server": {
+    "name": "notes-test",
+    "version": "1.2.3",
+    "protocolVersion": "2025-11-25"
+  },
+  "timing_ms": {
+    "connect": 786.7,
+    "list": 3.2
+  },
+  "pages": 1,
+  "tools": [
+    {
+      "name": "add_note",
+      "description": "Save a note with a title and an optional body.",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "default": "",
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object",
+        "title": "add_noteArguments"
+      }
+    },
+    {
+      "name": "search_notes",
+      "description": "Find notes whose title contains the query.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object",
+        "title": "search_notesArguments"
+      }
+    },
+    {
+      "name": "delete_note",
+      "description": "",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object",
+        "title": "delete_noteArguments"
+      }
+    }
+  ]
+}

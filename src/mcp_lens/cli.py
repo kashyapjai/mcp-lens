@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from mcp_lens import __version__
 from mcp_lens import github as gh
 from mcp_lens.cases import Issue, Suite, SuiteError, check_suite, coverage, load_suite
+from mcp_lens.diff import Change, diff_catalogs
 from mcp_lens.lint import RULES, Finding, Severity, lint
 from mcp_lens.models import CatalogError, ToolCatalog, load_catalog
 
@@ -396,6 +397,65 @@ def cmd_lint(args: argparse.Namespace) -> int:
     return 1 if any(f.severity >= threshold for f in findings) else 0
 
 
+def _github_diff(changes: Sequence[Change], baseline: str, path: str | None) -> None:
+    for c in changes:
+        where = c.tool + (f".{c.param}" if c.param else "")
+        print(gh.annotation(c.severity, f"{c.code} {where}", c.message, file=path))
+    n = {label: sum(1 for c in changes if c.label == label) for label in ("breaking", "risky")}
+    headline = (
+        f"**{baseline}** -> **{path or 'live server'}**: {_plural(len(changes), 'change')}, "
+        f"{n['breaking']} breaking, {n['risky']} risky."
+    )
+    rows = [
+        (c.label, c.code, f"`{c.tool}`", f"`{c.param}`" if c.param else "", c.message)
+        for c in changes
+    ]
+    gh.write_summary(
+        gh.markdown_table(
+            "mcp-lens diff", headline, ["Impact", "Code", "Tool", "Argument", "Change"], rows
+        )
+    )
+
+
+DIFF_FAIL = {"breaking": Severity.ERROR, "risky": Severity.WARNING}
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    try:
+        old = load_catalog(args.baseline)
+    except (OSError, CatalogError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    new = _catalog_from(args)
+    if isinstance(new, int):
+        return new
+    changes = diff_catalogs(old, new)
+    if args.json:
+        print(json.dumps({"changes": [c.to_dict() for c in changes]}, indent=2))
+    elif not changes:
+        print("No changes to the tool catalog.")
+    else:
+        width = max(len(c.tool + (f".{c.param}" if c.param else "")) for c in changes)
+        for c in changes:
+            where = c.tool + (f".{c.param}" if c.param else "")
+            print(f"{c.label:<8}  {c.code}  {where:<{width}}  {c.message}")
+        counts = {label: sum(1 for c in changes if c.label == label) for label in LABEL_ORDER}
+        print(
+            f"\n{_plural(len(changes), 'change')}: "
+            + ", ".join(f"{counts[k]} {k}" for k in LABEL_ORDER)
+            + "."
+        )
+    if args.github:
+        _github_diff(changes, args.baseline, args.catalog)
+    if args.fail_on == "never":
+        return 0
+    threshold = DIFF_FAIL[args.fail_on]
+    return 1 if any(c.severity >= threshold for c in changes) else 0
+
+
+LABEL_ORDER = ("breaking", "risky", "safe")
+
+
 def _add_server_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--env", action="append", metavar="KEY=VALUE", help="env var for --cmd")
     p.add_argument("--header", action="append", metavar="NAME:VALUE", help="HTTP header for --url")
@@ -460,6 +520,21 @@ def build_parser() -> argparse.ArgumentParser:
     cas.add_argument("--json", action="store_true", help="print machine-readable JSON")
     cas.add_argument("--github", action="store_true", help=GITHUB_HELP)
     cas.set_defaults(func=cmd_cases)
+
+    dif = sub.add_parser(
+        "diff", help="compare a saved catalog with the current one and flag breaking changes"
+    )
+    dif.add_argument("baseline", help="saved tools/list JSON to compare against")
+    _add_catalog_source(dif)
+    dif.add_argument(
+        "--fail-on",
+        choices=["breaking", "risky", "never"],
+        default="breaking",
+        help="exit 1 if any change is this severe or worse (default: breaking)",
+    )
+    dif.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    dif.add_argument("--github", action="store_true", help=GITHUB_HELP)
+    dif.set_defaults(func=cmd_diff)
 
     sco = sub.add_parser("score", help="grade recorded tool calls against a test-case suite")
     sco.add_argument("suite", help="YAML or JSON file of test cases")
