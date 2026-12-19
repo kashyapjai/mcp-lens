@@ -153,6 +153,19 @@ sample-model-b
 
 The sample results file is hand-written to show the format, not a real model run. A missing result counts as a failure, so skipping hard cases can't raise a score. Add `--min-accuracy 0.9` to fail CI below 90%. The format and every column are explained in [docs/scoring.md](docs/scoring.md).
 
+Add `--prices` with each model's price per million tokens to see what a correct answer costs, not only how often it's right:
+
+```bash
+mcp-lens score examples/notes.cases.yaml examples/notes.sample-results.jsonl --prices examples/notes.prices.yaml
+```
+
+```
+MODEL           PASSED  ACCURACY  RIGHT TOOL  RIGHT ARGS  MEDIAN   TOKENS IN / OUT  COST     PER PASS
+sample-model-a  4/6     67%       83%         80%         800 ms   2,399 / 121      $0.0010  $0.0003
+sample-model-b  3/6     50%       67%         75%         1250 ms  -                -        -
+note: sample-model-b has results without token counts, so no cost
+```
+
 ### Catch breaking changes before you ship
 
 Renaming a tool, adding a required argument or narrowing a type breaks every agent and prompt already built on your server, and nothing in a unit test notices. `diff` compares a saved catalog (the baseline) with a new one or with a live server, and sorts each change into breaking, risky or safe:
