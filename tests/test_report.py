@@ -219,3 +219,146 @@ def test_cli_score_bad_files(which: str, capsys: pytest.CaptureFixture[str]) -> 
     argv = ["score", "missing.yaml", SAMPLE] if which == "suite" else ["score", SUITE, "x.jsonl"]
     assert main(argv) == 2
     assert "error:" in capsys.readouterr().err
+
+
+# Latency percentiles and cost.
+
+PRICES = str(ROOT / "examples" / "notes.prices.yaml")
+
+
+def test_p95_latency_nearest_rank(tmp_path: Path) -> None:
+    records = [
+        rec(c.id, c.tool, args=dict(c.args), latency_ms=float(i * 100))
+        for i, c in enumerate(load_suite(SUITE), start=1)
+    ]
+    # Six cases: 100..600 ms. Nearest rank 95% of 6 is the 6th value.
+    assert report_for(tmp_path, records).p95_latency_ms == 600.0
+    assert report_for(tmp_path, [rec("search-trip", "x")]).p95_latency_ms is None
+
+
+def test_cost_and_cost_per_pass() -> None:
+    from mcp_lens.report import load_prices
+
+    reports = build_report(load_suite(SUITE), load_results(SAMPLE), load_prices(PRICES))
+    a = reports[0]
+    assert a.model == "sample-model-a"
+    tokens = a.tokens
+    assert tokens is not None
+    expected = (tokens[0] * 0.30 + tokens[1] * 2.50) / 1_000_000
+    assert a.cost_usd == pytest.approx(expected)
+    assert a.cost_per_pass_usd == pytest.approx(expected / a.passed)
+    # sample-model-b has no token counts, so a cost would be a guess.
+    assert reports[1].cost_usd is None
+    assert reports[1].cost_per_pass_usd is None
+
+
+def test_cost_needs_every_token_count(tmp_path: Path) -> None:
+    from mcp_lens.report import Price
+
+    records = [
+        rec("search-trip", "search_notes", args={"query": "Goa trip"},
+            input_tokens=100, output_tokens=10),
+        rec("save-groceries", "add_note", input_tokens=100),
+    ]  # fmt: skip
+    suite = load_suite(SUITE)
+    prices = {"m": Price(1.0, 1.0)}
+    (report,) = build_report(suite, load_results(write(tmp_path, records)), prices)
+    assert report.cost_usd is None
+
+
+def test_cost_per_pass_with_no_passes(tmp_path: Path) -> None:
+    from mcp_lens.report import Price
+
+    records = [rec("search-trip", None, input_tokens=100, output_tokens=10)]
+    suite = load_suite(SUITE)
+    (report,) = build_report(suite, load_results(write(tmp_path, records)), {"m": Price(1, 1)})
+    assert report.cost_usd == pytest.approx(110 / 1_000_000)
+    assert report.cost_per_pass_usd is None
+
+
+def test_no_price_means_no_cost(tmp_path: Path) -> None:
+    records = [rec("search-trip", None, input_tokens=100, output_tokens=10)]
+    assert report_for(tmp_path, records).cost_usd is None
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("[]", "must map each model"),
+        ("{}", "must map each model"),
+        ("m: {input: 1}", "exactly 'input' and 'output'"),
+        ("m: {input: 1, output: 2, cached: 3}", "exactly 'input' and 'output'"),
+        ("m: {input: -1, output: 2}", "'input' must be a number >= 0"),
+        ("m: {input: 1, output: yes}", "'output' must be a number >= 0"),
+        ("m: [1, 2", "not valid yaml"),
+    ],
+)
+def test_bad_prices(tmp_path: Path, text: str, message: str) -> None:
+    from mcp_lens.report import load_prices
+
+    path = tmp_path / "prices.yaml"
+    path.write_text(text)
+    with pytest.raises(ResultsError, match=message):
+        load_prices(path)
+
+
+def test_prices_from_json(tmp_path: Path) -> None:
+    from mcp_lens.report import Price, load_prices
+
+    path = tmp_path / "prices.json"
+    path.write_text('{"m": {"input": 2, "output": 8}}')
+    assert load_prices(path) == {"m": Price(2.0, 8.0)}
+
+
+def test_dollars_formatting() -> None:
+    from mcp_lens.report import dollars
+
+    assert dollars(None) == "-"
+    assert dollars(0.0012345) == "$0.0012"
+    assert dollars(1234.5) == "$1,234.50"
+
+
+def test_cli_score_with_prices(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["score", SUITE, SAMPLE, "--prices", PRICES]) == 0
+    out = capsys.readouterr().out
+    header = out.splitlines()[0]
+    assert header.split()[-3:] == ["COST", "PER", "PASS"]
+    assert out.splitlines()[1].split()[-2:] == ["$0.0010", "$0.0003"]
+    assert "note: sample-model-b has results without token counts, so no cost" in out
+
+
+def test_cli_score_without_prices_keeps_old_table(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["score", SUITE, SAMPLE]) == 0
+    assert "COST" not in capsys.readouterr().out.splitlines()[0]
+
+
+def test_cli_score_unpriced_model_note(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "prices.yaml"
+    path.write_text("sample-model-a: {input: 1, output: 1}\n")
+    assert main(["score", SUITE, SAMPLE, "--prices", str(path)]) == 0
+    assert "note: no price for sample-model-b, so its cost is not shown" in capsys.readouterr().out
+
+
+def test_cli_score_json_has_cost(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["score", SUITE, SAMPLE, "--prices", PRICES, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    a, b = data["models"]
+    assert a["cost_usd"] > 0 and a["cost_per_pass_usd"] > a["cost_usd"] / 6
+    assert a["p95_latency_ms"] is not None
+    assert b["cost_usd"] is None
+
+
+def test_cli_score_bad_prices(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "prices.yaml"
+    path.write_text("m: {input: 1}\n")
+    assert main(["score", SUITE, SAMPLE, "--prices", str(path)]) == 2
+    assert "exactly 'input' and 'output'" in capsys.readouterr().err
+
+
+def test_cli_score_github_with_prices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    main(["score", SUITE, SAMPLE, "--prices", PRICES, "--github"])
+    assert "Per Pass" in summary.read_text()

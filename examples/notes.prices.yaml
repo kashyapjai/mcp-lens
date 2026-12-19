@@ -1,0 +1,4 @@
+# Made-up prices for the sample models, in USD per million tokens.
+# For real models, copy the numbers from each provider's pricing page.
+sample-model-a: {input: 0.30, output: 2.50}
+sample-model-b: {input: 1.25, output: 10.00}

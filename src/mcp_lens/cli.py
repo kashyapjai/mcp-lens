@@ -288,15 +288,24 @@ def cmd_score(args: argparse.Namespace) -> int:
 
     try:
         suite = load_suite(args.suite)
-        reports = rp.build_report(suite, rp.load_results(args.results))
+        prices = rp.load_prices(args.prices) if args.prices else None
+        reports = rp.build_report(suite, rp.load_results(args.results), prices)
     except (OSError, SuiteError, rp.ResultsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    cost = prices is not None
+    headers = rp.SUMMARY_HEADERS + (rp.COST_HEADERS if cost else ())
 
     if args.json:
         print(json.dumps({"suite": suite.name, "models": [m.to_dict() for m in reports]}, indent=2))
     else:
-        _table(rp.SUMMARY_HEADERS, rp.summary_rows(reports))
+        _table(headers, rp.summary_rows(reports, cost))
+        if cost:
+            for m in reports:
+                if m.price is None:
+                    print(f"note: no price for {m.model}, so its cost is not shown")
+                elif m.cost_usd is None:
+                    print(f"note: {m.model} has results without token counts, so no cost")
         for m in reports:
             if not (m.failures or m.missing):
                 continue
@@ -308,7 +317,7 @@ def cmd_score(args: argparse.Namespace) -> int:
             for expected, called, n in m.confusions:
                 print(f"  wrong tool: {_confusion(expected, called, n)}")
     if args.github:
-        _github_score(suite, reports, args.results)
+        _github_score(suite, reports, args.results, cost)
 
     if args.min_accuracy is None:
         return 0
@@ -322,7 +331,9 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 1 if low else 0
 
 
-def _github_score(suite: Suite, reports: Sequence[ModelReport], path: str) -> None:
+def _github_score(
+    suite: Suite, reports: Sequence[ModelReport], path: str, cost: bool = False
+) -> None:
     from mcp_lens import report as rp
 
     for m in reports:
@@ -339,8 +350,8 @@ def _github_score(suite: Suite, reports: Sequence[ModelReport], path: str) -> No
     md = gh.markdown_table(
         "mcp-lens score",
         headline,
-        [h.title() for h in rp.SUMMARY_HEADERS],
-        rp.summary_rows(reports),
+        [h.title() for h in rp.SUMMARY_HEADERS + (rp.COST_HEADERS if cost else ())],
+        rp.summary_rows(reports, cost),
     )
     confusion_rows = [
         (m.model, f"`{e}`", f"`{c}`", str(n)) for m in reports for e, c, n in m.confusions
@@ -541,6 +552,11 @@ def build_parser() -> argparse.ArgumentParser:
     sco.add_argument("results", help="JSON Lines file of recorded calls, one per case and model")
     sco.add_argument("--json", action="store_true", help="print machine-readable JSON")
     sco.add_argument("--github", action="store_true", help=GITHUB_HELP)
+    sco.add_argument(
+        "--prices",
+        metavar="FILE",
+        help="YAML or JSON of USD per million tokens per model, adds cost and cost per pass",
+    )
     sco.add_argument(
         "--min-accuracy",
         type=_fraction,

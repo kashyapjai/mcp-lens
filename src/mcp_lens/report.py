@@ -12,16 +12,25 @@ A results file is JSON Lines, one record per case and model::
 
 ``tool`` is null when the model answered without calling a tool. ``latency_ms`` and
 the token counts are optional.
+
+A prices file turns token counts into dollars, so models can be compared on what a
+correct answer costs, not only on accuracy. It maps each model to its price in USD
+per million tokens::
+
+    gemini-2.5-flash: {input: 0.30, output: 2.50}
 """
 
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from mcp_lens.cases import CaseResult, Suite, ToolCall, score
 
@@ -72,6 +81,39 @@ class Record:
         return cls(case, model, tool, dict(args), latency, **tokens)
 
 
+@dataclass(frozen=True)
+class Price:
+    """USD per million tokens."""
+
+    input: float
+    output: float
+
+    def cost(self, input_tokens: int, output_tokens: int) -> float:
+        return (input_tokens * self.input + output_tokens * self.output) / 1_000_000
+
+
+def load_prices(path: str | Path) -> dict[str, Price]:
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    except (json.JSONDecodeError, yaml.YAMLError) as exc:
+        raise ResultsError(f"{path}: not valid {path.suffix.lstrip('.') or 'YAML'}: {exc}") from exc
+    if not isinstance(data, Mapping) or not data:
+        raise ResultsError(f"{path}: prices must map each model to {{input: ..., output: ...}}")
+    prices = {}
+    for model, entry in data.items():
+        where = f"{path}: model {model!r}"
+        if not isinstance(entry, Mapping) or set(entry) != {"input", "output"}:
+            raise ResultsError(f"{where}: needs exactly 'input' and 'output'")
+        for key in ("input", "output"):
+            value = entry[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+                raise ResultsError(f"{where}: '{key}' must be a number >= 0")
+        prices[str(model)] = Price(float(entry["input"]), float(entry["output"]))
+    return prices
+
+
 def load_results(path: str | Path) -> list[Record]:
     records = []
     lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -100,6 +142,7 @@ class ModelReport:
     model: str
     graded: tuple[Graded, ...]
     missing: tuple[str, ...]
+    price: Price | None = None
 
     @property
     def run(self) -> int:
@@ -152,6 +195,35 @@ class ModelReport:
         return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
 
     @property
+    def p95_latency_ms(self) -> float | None:
+        """Nearest-rank 95th percentile, so it is always a latency that was recorded."""
+        values = sorted(g.record.latency_ms for g in self.graded if g.record.latency_ms is not None)
+        if not values:
+            return None
+        return values[max(0, math.ceil(0.95 * len(values)) - 1)]
+
+    @property
+    def cost_usd(self) -> float | None:
+        """Spend on the cases run, or None without a price or with any token count missing.
+
+        A partial count would understate the cost, so it is not reported at all.
+        """
+        if self.price is None or not self.graded:
+            return None
+        recs = [g.record for g in self.graded]
+        if any(r.input_tokens is None or r.output_tokens is None for r in recs):
+            return None
+        return sum(self.price.cost(r.input_tokens or 0, r.output_tokens or 0) for r in recs)
+
+    @property
+    def cost_per_pass_usd(self) -> float | None:
+        """What one correct answer costs: total spend over passed cases."""
+        cost = self.cost_usd
+        if cost is None or not self.passed:
+            return None
+        return cost / self.passed
+
+    @property
     def tokens(self) -> tuple[int, int] | None:
         """(input, output) token totals, or None if no record has token counts."""
         recs = [g.record for g in self.graded]
@@ -176,8 +248,11 @@ class ModelReport:
             "tool_accuracy": round(self.tool_accuracy, 4),
             "arg_accuracy": None if self.arg_accuracy is None else round(self.arg_accuracy, 4),
             "median_latency_ms": self.median_latency_ms,
+            "p95_latency_ms": self.p95_latency_ms,
             "input_tokens": tokens[0] if tokens else None,
             "output_tokens": tokens[1] if tokens else None,
+            "cost_usd": _round(self.cost_usd),
+            "cost_per_pass_usd": _round(self.cost_per_pass_usd),
             "confusions": [{"expected": e, "called": c, "count": n} for e, c, n in self.confusions],
             "failures": [
                 {
@@ -191,7 +266,13 @@ class ModelReport:
         }
 
 
-def build_report(suite: Suite, records: Iterable[Record]) -> list[ModelReport]:
+def _round(x: float | None) -> float | None:
+    return None if x is None else round(x, 6)
+
+
+def build_report(
+    suite: Suite, records: Iterable[Record], prices: Mapping[str, Price] | None = None
+) -> list[ModelReport]:
     """Grade every record and group by model, in the order models first appear."""
     cases = {c.id: c for c in suite}
     by_model: dict[str, dict[str, Record]] = {}
@@ -209,7 +290,8 @@ def build_report(suite: Suite, records: Iterable[Record]) -> list[ModelReport]:
             Graded(recs[c.id], score(c, _call(recs[c.id]))) for c in suite if c.id in recs
         )
         missing = tuple(c.id for c in suite if c.id not in recs)
-        reports.append(ModelReport(model, graded, missing, _expected=expected))
+        price = (prices or {}).get(model)
+        reports.append(ModelReport(model, graded, missing, price, _expected=expected))
     return reports
 
 
@@ -221,7 +303,14 @@ def percent(x: float | None) -> str:
     return "-" if x is None else f"{x:.0%}"
 
 
-def summary_rows(reports: Sequence[ModelReport]) -> list[tuple[str, ...]]:
+def dollars(x: float | None) -> str:
+    if x is None:
+        return "-"
+    return f"${x:.4f}" if x < 1 else f"${x:,.2f}"
+
+
+def summary_rows(reports: Sequence[ModelReport], cost: bool = False) -> list[tuple[str, ...]]:
+    """One row per model; ``cost`` adds the COST and PER PASS columns."""
     rows: list[tuple[str, ...]] = []
     for m in reports:
         tokens = m.tokens
@@ -236,6 +325,7 @@ def summary_rows(reports: Sequence[ModelReport]) -> list[tuple[str, ...]]:
                 "-" if latency is None else f"{latency:.0f} ms",
                 "-" if tokens is None else f"{tokens[0]:,} / {tokens[1]:,}",
             )
+            + ((dollars(m.cost_usd), dollars(m.cost_per_pass_usd)) if cost else ())
         )
     return rows
 
@@ -249,3 +339,4 @@ SUMMARY_HEADERS = (
     "MEDIAN",
     "TOKENS IN / OUT",
 )
+COST_HEADERS = ("COST", "PER PASS")
